@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -38,6 +38,7 @@ class ExplanationResponse(BaseModel):
     fraud_probability: float = Field(ge=0, le=1)
     shap_insights: Insights
     analyst_report: str
+    copilot_source: Literal["groq", "fallback"] = "fallback"
 
 
 class ChatRequest(Payload):
@@ -47,6 +48,7 @@ class ChatRequest(Payload):
 
 class ChatResponse(BaseModel):
     answer: str
+    copilot_source: Literal["groq", "fallback"] = "fallback"
 
 
 class RetrievalRequest(Payload):

@@ -152,5 +152,6 @@ class HybridRetriever:
             if case:
                 retrieved_cases.append(case)
                 
-        logger.info(f"Retrieved {len(retrieved_cases)} cases via Hybrid RRF.")
+        method = "Hybrid RRF" if dense_ranking else "BM25"
+        logger.info("Retrieved %d cases via %s", len(retrieved_cases), method)
         return retrieved_cases

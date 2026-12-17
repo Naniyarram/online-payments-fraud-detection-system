@@ -108,44 +108,6 @@ DEFAULT_TX = {
     "age": 35
 }
 
-# Helper function to map SHAP features to human-friendly terms and business descriptions
-def explain_shap_feature(feature_name: str, value: float) -> tuple:
-    mapping = {
-        "amt": ("Transaction Amount", "Excessive purchase value"),
-        "distance_km": ("Geographic Distance", "Abnormal distance to merchant"),
-        "merchant_fraud_rate": ("Merchant Risk Index", "High historical merchant alert rate"),
-        "category_fraud_rate": ("Category Risk Index", "High risk transaction type"),
-        "state_fraud_rate": ("State Risk Index", "High risk origin location"),
-        "job_fraud_rate": ("Job Risk Index", "Job type correlation flag"),
-        "age": ("Cardholder Age", "Demographic verification range"),
-        "customer_pagerank": ("Network PageRank", "Transaction node network centrality"),
-        "merchant_pagerank": ("Merchant PageRank", "Merchant node network centrality"),
-        "time_since_prev_trans_min": ("Velocity Interval", "Short interval from last purchase"),
-        "cum_count_1h": ("1h Tx Volume", "Multiple quick successive transactions"),
-        "cum_sum_1h": ("1h Spending Sum", "High immediate velocity spending"),
-        "cum_mean_1h": ("1h Average Cost", "Purchase exceeds average hourly cost"),
-        "cum_std_1h": ("1h Volatility", "Deviating transaction volatility"),
-        "cum_count_24h": ("24h Tx Volume", "Elevated daily purchase frequency"),
-        "cum_sum_24h": ("24h Spending Sum", "Elevated daily total spending"),
-        "cum_mean_24h": ("24h Average Cost", "Purchase exceeds 24h average"),
-        "cum_std_24h": ("24h Volatility", "Daily spending standard deviation"),
-        "amt_to_mean_ratio_1h": ("1h Amount Ratio", "Significant spike relative to 1h average"),
-        "amt_to_mean_ratio_24h": ("24h Amount Ratio", "Significant spike relative to 24h average"),
-        "amt_diff_mean_24h": ("24h Amount Delta", "Spending deviation above average"),
-        "amt_z_score_24h": ("Z-Score Variance", "High statistical deviation from normal spending"),
-        "gender_code": ("Gender Code", "Gender demographic parameter"),
-        "category_code": ("Category Code", "Merchant category classification code"),
-        "sin_hour": ("Cyclic Hour (Sin)", "Cyclic hour timeline parameter"),
-        "cos_hour": ("Cyclic Hour (Cos)", "Cyclic hour timeline parameter"),
-        "sin_day": ("Cyclic Day (Sin)", "Cyclic day timeline parameter"),
-        "cos_day": ("Cyclic Day (Cos)", "Cyclic day timeline parameter"),
-        "hour": ("Hour of Day", "Anomalous late-night window"),
-        "day_of_week": ("Day of Week", "Day index of transaction"),
-        "is_weekend": ("Weekend Indicator", "Weekend purchase flag"),
-        "month": ("Month of Year", "Seasonal purchase indicator")
-    }
-    return mapping.get(feature_name, (feature_name, "Calculated transaction metric"))
-
 # Helper function to generate historical risk timeline
 def get_mock_timeline(base_amt: float):
     np.random.seed(42)
@@ -211,9 +173,9 @@ with st.sidebar:
 if menu == "🏠 Workstation Overview":
     st.title("🛡️ Enterprise Fraud Intelligence Workstation")
     st.write(
-        "Welcome to the **Online Payments Fraud Intelligence Workstation**. This production-grade "
+        "Welcome to the **Online Payments Fraud Intelligence Workstation**. This "
         "decision platform leverages real-time ML risk scoring, feature pipelines, SHAP explainers, "
-        "and Llama-3.3 LLM forensic reports for high-stakes payment review."
+        "and optional Groq reports for synthetic payment review."
     )
     
     col1, col2, col3 = st.columns(3)
@@ -229,7 +191,7 @@ if menu == "🏠 Workstation Overview":
     * **Data Quality Layer**: Native dataset contract validation with schema enforcement.
     * **Feature Engineering**: Calculates Haversine distance, Network PageRank, and rolling 1h/24h velocity ratios.
     * **Serving API**: FastAPI microservice serving real-time probabilities and SHAP explanations.
-    * **Forensic Copilot**: Hybrid RAG vector retrieval paired with Groq LLM reasoning.
+    * **Forensic Copilot**: Optional Groq interpretation with historical case retrieval.
     """)
 
 # ----------------- 2. LIVE TRANSACTION AUDIT -----------------
@@ -313,28 +275,39 @@ elif menu == "🔍 Live Transaction Audit":
         prob = pred["fraud_probability"]
         decision = pred["decision"]
         threshold = pred["threshold_applied"]
+        # Keep the decision and the sign of a small margin visible near the cutoff.
+        margin = (prob - threshold) * 100
+        precision = 6 if margin and (
+            abs(margin) < 0.005 or f"{prob:.2%}" == f"{threshold:.2%}"
+        ) else 2
+        score_label = f"{prob:.{precision}%}"
+        threshold_label = f"{threshold:.{precision}%}"
         
         st.divider()
         st.subheader("Decision Engine Output")
         
         m1, m2, m3, m4 = st.columns(4)
         with m1:
-            st.metric("System Decision", decision)
+            st.metric("System Decision", decision.split(" - ", 1)[0])
         with m2:
-            st.metric("Fraud Probability", f"{prob * 100:.2f}%")
+            st.metric("Fraud Probability", score_label)
         with m3:
-            st.metric("Applied Threshold", str(threshold))
+            st.metric("Applied Threshold", threshold_label)
         with m4:
-            st.metric("Margin vs threshold", f"{(prob - threshold)*100:+.2f} pp")
+            st.metric("Margin vs threshold", f"{margin:+.{precision}f} pp")
             
         if prob >= threshold:
-            st.error(f"🚨 **ALERT**: Transaction flagged for elevated fraud risk. Probability ({prob*100:.1f}%) meets or exceeds operational threshold ({threshold}).")
+            st.error(f"🚨 **ALERT**: Transaction flagged for elevated fraud risk. Probability ({score_label}) meets or exceeds operational threshold ({threshold_label}).")
         else:
-            st.success(f"✅ **APPROVED**: Transaction approved. Risk score ({prob*100:.1f}%) within acceptable boundaries.")
+            st.success(f"✅ **APPROVED**: Transaction approved. Risk score ({score_label}) is below the threshold ({threshold_label}).")
             
         st.subheader("📄 Forensic Analyst Report")
         if explain:
             st.markdown(explain["analyst_report"])
+            if explain.get("copilot_source") == "groq":
+                st.caption("Live Groq interpretation · Verify against the model evidence")
+            elif explain.get("copilot_source") == "fallback":
+                st.caption("Fallback · No live Groq interpretation")
         else:
             st.info("No explanation available.")
 
@@ -346,26 +319,21 @@ elif menu == "⚖️ SHAP Risk Attribution":
         explain = st.session_state["explain_data"]
         insights = explain.get("shap_insights", {})
         
-        st.write("SHAP (SHapley Additive exPlanations) breaks down the exact marginal contribution of each feature to the final risk score.")
-        
-        c1, c2 = st.columns(2)
-        with c1:
-            st.subheader("🔴 Top Fraud Risk Drivers")
-            drivers = []
-            for item in insights.get("top_fraud_contributors", []):
-                title, desc = explain_shap_feature(item['feature'], item['value'])
-                drivers.append({"Feature": title, "Alert Context": desc, "Value": item['value'], "SHAP Impact": round(item['shap_value'], 4)})
-            if drivers:
-                st.dataframe(pd.DataFrame(drivers), width="stretch", hide_index=True)
-                
-        with c2:
-            st.subheader("🟢 Top Legitimacy Signals")
-            safety = []
-            for item in insights.get("top_legit_contributors", []):
-                title, desc = explain_shap_feature(item['feature'], item['value'])
-                safety.append({"Feature": title, "Legitimacy Context": desc, "Value": item['value'], "SHAP Impact": round(item['shap_value'], 4)})
-            if safety:
-                st.dataframe(pd.DataFrame(safety), width="stretch", hide_index=True)
+        st.write("Positive contributions raise the model score. Negative contributions lower it. "
+                 "SHAP values are in log-odds, not percentage points.")
+        rows = [
+            {"Feature": item["feature"].replace("_", " "), "SHAP impact": item["shap_value"],
+             "Input value": item["value"]}
+            for group in ("top_fraud_contributors", "top_legit_contributors")
+            for item in insights.get(group, [])
+        ]
+        if rows:
+            factors = pd.DataFrame(rows).sort_values("SHAP impact", ascending=False)
+            st.bar_chart(factors, x="Feature", y="SHAP impact", horizontal=True, sort=False)
+            st.dataframe(factors, width="stretch", hide_index=True,
+                         column_config={"SHAP impact": st.column_config.NumberColumn(format="%.4f")})
+        else:
+            st.info("No nonzero contributions were returned.")
     else:
         st.info("Execute a transaction analysis on 'Live Transaction Audit' to view SHAP feature attribution.")
 
@@ -428,30 +396,40 @@ elif menu == "💬 Forensic Copilot":
     
     if st.session_state["analysis_done"] and st.session_state["explain_data"]:
         explain = st.session_state["explain_data"]
-        report_context = explain.get("analyst_report", "")
-        
-        st.caption("Ask questions about the active transaction forensic report.")
-        
-        for msg in st.session_state["chat_history"]:
+        evidence = explain["analyst_report"].partition("\n\n### AI interpretation")[0]
+        st.markdown(evidence)
+        st.caption("Ask about the model evidence. Use synthetic data only.")
+        history = st.session_state["chat_history"]
+
+        def show_message(msg):
             with st.chat_message(msg["role"]):
+                if msg["role"] == "assistant":
+                    if msg.get("source") == "groq":
+                        st.caption("Live Groq · Verify against the model evidence")
+                    else:
+                        st.caption("Fallback · No live Groq answer")
                 st.write(msg["content"])
-                
-        user_q = st.chat_input("Ask about transaction risk drivers...")
-        if user_q:
-            with st.chat_message("user"):
-                st.write(user_q)
-            st.session_state["chat_history"].append({"role": "user", "content": user_q})
-            
+
+        for msg in history:
+            show_message(msg)
+
+        user_q = st.chat_input("Ask about transaction risk drivers...", max_chars=2000)
+        if user_q and user_q.strip():
+            report_context = evidence
+            if len(history) >= 2 and history[-1].get("source") == "groq":
+                report_context += (
+                    f"\n\nPrior dialogue:\nQuestion: {history[-2]['content']}\n"
+                    f"Answer: {history[-1]['content'][:4000]}"
+                )
+            question = {"role": "user", "content": user_q}
+            show_message(question)
             try:
                 with st.spinner("Copilot generating response..."):
-                    c_res = post("/copilot/chat", {"question": user_q, "report_context": report_context})
-                    if c_res:
-                        ans = c_res["answer"]
-                        with st.chat_message("assistant"):
-                            st.write(ans)
-                        st.session_state["chat_history"].append({"role": "assistant", "content": ans})
+                    response = post("/copilot/chat", {"question": user_q, "report_context": report_context})
             except requests.RequestException:
-                st.error("Copilot unavailable.")
+                response = {"answer": "Cannot reach Copilot. Check the backend and try again later."}
+            answer = {"role": "assistant", "content": response["answer"], "source": response.get("copilot_source")}
+            history.extend([question, answer])
+            show_message(answer)
     else:
         st.info("Perform a transaction audit first to engage with the Forensic Copilot.")
-

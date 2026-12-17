@@ -15,7 +15,7 @@ from src.api.schemas import (
     RetrievalRequest,
     RetrievalResponse,
 )
-from src.genai.copilot import FraudCopilot
+from src.genai.copilot import CopilotResult, FraudCopilot
 from src.genai.db import HybridRetriever
 from src.utils.logger import get_logger
 
@@ -94,20 +94,18 @@ def explain(request: PredictionRequest) -> ExplanationResponse:
     if EXPLAINER is None:
         raise HTTPException(503, "Explanation unavailable")
     insights = EXPLAINER.explain_instance(features)
-    report = "Copilot unavailable. Review SHAP contributors manually."
+    report = CopilotResult("Copilot unavailable. Review SHAP contributors manually.")
     if COPILOT:
         try:
-            report = (
-                COPILOT.generate_analyst_report(transaction, insights, probability)
-                or report
-            )
+            report = COPILOT.generate_analyst_report(transaction, insights, probability)
         except Exception:  # noqa: BLE001 - isolate optional integrations from inference
             logger.warning("Report unavailable")
     return ExplanationResponse(
         transaction_id=transaction["trans_num"],
         fraud_probability=probability,
         shap_insights=insights,
-        analyst_report=report,
+        analyst_report=report.text,
+        copilot_source=report.source,
     )
 
 
@@ -115,7 +113,8 @@ def explain(request: PredictionRequest) -> ExplanationResponse:
 def copilot_chat(request: ChatRequest) -> ChatResponse:
     if not COPILOT:
         return ChatResponse(answer="Copilot offline.")
-    return ChatResponse(answer=COPILOT.chat(request.question, request.report_context))
+    result = COPILOT.chat(request.question, request.report_context)
+    return ChatResponse(answer=result.text, copilot_source=result.source)
 
 
 @router.post("/copilot/evidence")
