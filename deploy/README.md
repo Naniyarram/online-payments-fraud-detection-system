@@ -28,7 +28,8 @@ Unchanged areas include models/, run.py, training and evaluation code, data inge
 | RATE_LIMIT | Positive integer, 60 authenticated POSTs per rolling minute per process. Each dashboard audit consumes two. |
 | FRAUD_THRESHOLD | Inclusive probability threshold, default 0.35. Validate any change on held-out data. |
 | CORS_ORIGINS | Empty by default. Optional comma-separated exact trusted browser origins. The Streamlit server needs no CORS permission. |
-| GROQ_API_KEY | Optional backend secret. Enables Groq llama-3.3-70b-versatile. SDK timeout 8 seconds with retries disabled. |
+| GROQ_MODEL | Optional backend model override. Defaults to `openai/gpt-oss-20b`. Restart the backend after changing it. |
+| GROQ_API_KEY | Optional backend secret. Enables Groq reports and chat. SDK timeout 8 seconds with retries disabled. |
 | ENABLE_DENSE | False in Docker. Optional full environment defaults to true. |
 
 Use .env only for local development. The Azure revision template owns the entire container list, probes, environment and scaling. Add reviewed non-secret overrides there before release. Keep API keys out of Git, image layers, workflow variables and browser code.
