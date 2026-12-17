@@ -1,8 +1,12 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import requests
+import os
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+
+import numpy as np
+import pandas as pd
+import requests
+import streamlit as st
+from dotenv import load_dotenv
 
 # Page config - Native dark theme settings and clean layout
 st.set_page_config(
@@ -64,11 +68,27 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-import os
+load_dotenv()
+try:
+    backend = st.secrets.get("backend", {})
+except FileNotFoundError:
+    backend = {}
+API_URL = os.getenv("API_URL", backend.get("API_URL", "http://127.0.0.1:8000")).rstrip("/")
+key = os.getenv("API_KEY", backend.get("API_KEY", ""))
+endpoint = urlsplit(API_URL)
+if endpoint.scheme != "https" and endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    st.error("Remote API connections require HTTPS.")
+    st.stop()
 
-# Constants
-API_URL = st.secrets.get("backend", {}).get("API_URL", os.getenv("API_URL", "http://localhost:8000"))
-GROQ_API_KEY = st.secrets.get("groq", {}).get("GROQ_API_KEY", os.getenv("GROQ_API_KEY", ""))
+
+def post(path, payload):
+    response = requests.post(
+        API_URL + path, json=payload, headers={"X-API-Key": key},
+        timeout=(4, 15), allow_redirects=False,
+    )
+    response.raise_for_status()
+    return response.json()
+
 
 # Default sample transaction values
 DEFAULT_TX = {
@@ -176,14 +196,15 @@ with st.sidebar:
     )
     st.divider()
     
-    # Quick API Health Check Indicator
+    threshold_label = "Unavailable"
     try:
-        r = requests.get(f"{API_URL}/health", timeout=1.5)
+        r = requests.get(f"{API_URL}/ready", timeout=(3, 10))
         if r.status_code == 200:
+            threshold_label = str(r.json()["threshold"])
             st.success("🟢 Decision Engine: Online")
         else:
             st.warning("🟡 Decision Engine: Degraded")
-    except Exception:
+    except (requests.RequestException, ValueError, KeyError):
         st.error("🔴 Decision Engine: Offline (Run uvicorn)")
 
 # ----------------- 1. WORKSTATION OVERVIEW -----------------
@@ -199,9 +220,9 @@ if menu == "🏠 Workstation Overview":
     with col1:
         st.metric("Champion Model", "XGBoost Classifier", "Optuna Tuned")
     with col2:
-        st.metric("Decision Threshold", "0.35", "Cost Optimized")
+        st.metric("Decision Threshold", threshold_label)
     with col3:
-        st.metric("RAG Vector Index", "ChromaDB + BM25", "Hybrid RRF")
+        st.metric("Case Search", "BM25", "Optional vector index")
         
     st.subheader("System Architecture")
     st.markdown("""
@@ -243,7 +264,7 @@ elif menu == "🔍 Live Transaction Audit":
         submit_btn = st.form_submit_button("🛡️ Execute Fraud Analysis")
 
     if submit_btn:
-        dob = f"{2026 - age}-01-01"
+        dob = f"{datetime.now().year - age}-01-01"
         tx_data = {
             "trans_date_trans_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "cc_num": 1234567890123456,
@@ -272,23 +293,18 @@ elif menu == "🔍 Live Transaction Audit":
         payload = {"transaction": tx_data}
         
         with st.status("Analyzing payload through decision pipeline...") as status:
+            st.session_state.update(analysis_done=False, explain_data=None, chat_history=[], pred_data=None)
             try:
-                p_res = requests.post(f"{API_URL}/predict", json=payload)
-                e_res = requests.post(f"{API_URL}/explain", json=payload)
-                
-                if p_res.status_code == 200 and e_res.status_code == 200:
-                    st.session_state["pred_data"] = p_res.json()
-                    st.session_state["explain_data"] = e_res.json()
-                    st.session_state["analysis_done"] = True
-                    st.session_state["chat_history"] = []
-                    status.update(label="Analysis Completed", state="complete", expanded=False)
-                else:
-                    st.session_state["analysis_done"] = False
-                    status.update(label="API Error", state="error", expanded=True)
-            except Exception as err:
-                st.session_state["analysis_done"] = False
-                status.update(label="Backend Connection Error", state="error", expanded=True)
-                st.error(f"Could not connect to FastAPI server at {API_URL}: {err}")
+                st.session_state["pred_data"] = post("/predict", payload)
+            except requests.RequestException:
+                status.update(label="Prediction failed. Check inputs, key and API availability.", state="error")
+            else:
+                st.session_state["analysis_done"] = True
+                try:
+                    st.session_state["explain_data"] = post("/explain", payload)
+                except requests.RequestException:
+                    st.warning("Explanation unavailable. Prediction is still valid.")
+                status.update(label="Analysis Completed", state="complete", expanded=False)
 
     # Render results
     if st.session_state["analysis_done"] and st.session_state["pred_data"]:
@@ -307,18 +323,20 @@ elif menu == "🔍 Live Transaction Audit":
         with m2:
             st.metric("Fraud Probability", f"{prob * 100:.2f}%")
         with m3:
-            st.metric("Applied Threshold", f"{threshold:.2f}")
+            st.metric("Applied Threshold", str(threshold))
         with m4:
-            conf = min(50.0 + abs(prob - threshold) * 100, 99.9)
-            st.metric("Model Confidence", f"{conf:.1f}%")
+            st.metric("Margin vs threshold", f"{(prob - threshold)*100:+.2f} pp")
             
         if prob >= threshold:
-            st.error(f"🚨 **ALERT**: Transaction flagged for elevated fraud risk. Probability ({prob*100:.1f}%) exceeds operational threshold ({threshold}).")
+            st.error(f"🚨 **ALERT**: Transaction flagged for elevated fraud risk. Probability ({prob*100:.1f}%) meets or exceeds operational threshold ({threshold}).")
         else:
             st.success(f"✅ **APPROVED**: Transaction approved. Risk score ({prob*100:.1f}%) within acceptable boundaries.")
             
         st.subheader("📄 Forensic Analyst Report")
-        st.markdown(explain["analyst_report"])
+        if explain:
+            st.markdown(explain["analyst_report"])
+        else:
+            st.info("No explanation available.")
 
 # ----------------- 3. SHAP RISK ATTRIBUTION -----------------
 elif menu == "⚖️ SHAP Risk Attribution":
@@ -338,7 +356,7 @@ elif menu == "⚖️ SHAP Risk Attribution":
                 title, desc = explain_shap_feature(item['feature'], item['value'])
                 drivers.append({"Feature": title, "Alert Context": desc, "Value": item['value'], "SHAP Impact": round(item['shap_value'], 4)})
             if drivers:
-                st.dataframe(pd.DataFrame(drivers), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(drivers), width="stretch", hide_index=True)
                 
         with c2:
             st.subheader("🟢 Top Legitimacy Signals")
@@ -347,14 +365,14 @@ elif menu == "⚖️ SHAP Risk Attribution":
                 title, desc = explain_shap_feature(item['feature'], item['value'])
                 safety.append({"Feature": title, "Legitimacy Context": desc, "Value": item['value'], "SHAP Impact": round(item['shap_value'], 4)})
             if safety:
-                st.dataframe(pd.DataFrame(safety), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(safety), width="stretch", hide_index=True)
     else:
         st.info("Execute a transaction analysis on 'Live Transaction Audit' to view SHAP feature attribution.")
 
 # ----------------- 4. RAG EVIDENCE RETRIEVAL -----------------
 elif menu == "📚 RAG Evidence Retrieval":
     st.title("📚 RAG Historical Case Evidence Retrieval")
-    st.write("Query the ChromaDB + BM25 hybrid vector index for matching historical fraud patterns.")
+    st.write("Query the historical case index for matching historical fraud patterns.")
     
     q_col1, q_col2 = st.columns([3, 1])
     with q_col1:
@@ -364,17 +382,17 @@ elif menu == "📚 RAG Evidence Retrieval":
         
     if st.button("🔍 Search Case Database"):
         try:
-            res = requests.post(f"{API_URL}/copilot/evidence", json={"query": query_text, "top_k": top_k})
-            if res.status_code == 200:
-                cases = res.json().get("cases", [])
+            res = post("/copilot/evidence", {"query": query_text, "top_k": top_k})
+            if res:
+                cases = res.get("cases", [])
                 st.subheader(f"Retrieved {len(cases)} Relevant Case Precedents")
                 for c in cases:
                     with st.expander(f"Case ID: {c.get('id')} | Category: {c.get('category')} | Fraud Flag: {c.get('is_fraud')}"):
                         st.write(c.get("text"))
             else:
                 st.error("Evidence retrieval failed.")
-        except Exception as e:
-            st.error(f"Failed to query evidence index: {e}")
+        except requests.RequestException:
+            st.error("Evidence unavailable.")
 
 # ----------------- 5. MODEL REGISTRY & MLOPS -----------------
 elif menu == "🧪 Model Registry & MLOps":
@@ -390,7 +408,7 @@ elif menu == "🧪 Model Registry & MLOps":
             "Cost Optimization": "$1,241.97 Min Loss",
             "Pipeline Artifacts": "best_model.pkl, feature_pipeline.pkl"
         }
-        st.dataframe(pd.Series(details, name="Configuration").to_frame(), use_container_width=True)
+        st.dataframe(pd.Series(details, name="Configuration").to_frame(), width="stretch")
         
     with col2:
         st.subheader("📊 Classifier Benchmark Comparison")
@@ -401,7 +419,7 @@ elif menu == "🧪 Model Registry & MLOps":
             "PR-AUC": [0.79, 0.88, 0.93, 0.94, 0.95],
             "ROC-AUC": [0.97, 0.98, 0.99, 0.992, 0.993],
         }
-        st.dataframe(pd.DataFrame(bench), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(bench), width="stretch", hide_index=True)
         st.caption("PR-AUC is the primary model selection metric. ROC-AUC is shown for reference but is less informative under severe class imbalance (<1% fraud rate).")
 
 # ----------------- 6. FORENSIC COPILOT -----------------
@@ -426,14 +444,14 @@ elif menu == "💬 Forensic Copilot":
             
             try:
                 with st.spinner("Copilot generating response..."):
-                    c_res = requests.post(f"{API_URL}/copilot/chat", json={"question": user_q, "report_context": report_context})
-                    if c_res.status_code == 200:
-                        ans = c_res.json()["answer"]
+                    c_res = post("/copilot/chat", {"question": user_q, "report_context": report_context})
+                    if c_res:
+                        ans = c_res["answer"]
                         with st.chat_message("assistant"):
                             st.write(ans)
                         st.session_state["chat_history"].append({"role": "assistant", "content": ans})
-            except Exception as e:
-                st.error(f"Copilot API error: {e}")
+            except requests.RequestException:
+                st.error("Copilot unavailable.")
     else:
         st.info("Perform a transaction audit first to engage with the Forensic Copilot.")
 

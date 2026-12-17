@@ -53,7 +53,7 @@ class SHAPExplainer:
         
         return {
             "base_value": float(base_value),
-            "prediction_value": float(instance_df.shape[0]), # placeholder or raw prediction logit
+            "prediction_value": float(base_value + values.sum()),
             "top_fraud_contributors": pushing_fraud[:5],
             "top_legit_contributors": pushing_legit[:5]
         }

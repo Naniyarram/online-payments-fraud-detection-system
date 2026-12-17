@@ -1,17 +1,8 @@
-"""
-Health and readiness probe endpoints.
+import os
+from datetime import UTC, datetime
 
-/health  - Pure liveness. Returns 200 immediately. Used by Render health checks
-           and Better Stack uptime monitors. Never checks model, DB, or any
-           downstream dependency.
-
-/ready   - Readiness probe. Verifies that the fraud model and feature pipeline
-           are loaded and the prediction service can actually handle requests.
-           Returns 503 if artifacts are missing.
-"""
-
-from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
+
 from src.api import routers
 
 health_router = APIRouter(tags=["Health"])
@@ -22,14 +13,13 @@ def health_check():
     """
     Liveness probe.
     If this endpoint returns anything other than 200, the process is dead.
-    Render and Better Stack hit this on a regular interval.
     """
     return {
         "status": "healthy",
         "service": "Enterprise Fraud Intelligence API",
         "version": "1.0.0",
-        "environment": "production",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "environment": os.getenv("APP_ENV", "development"),
+        "timestamp": datetime.now(UTC).isoformat(),
     }
 
 
@@ -57,6 +47,7 @@ def readiness_check():
 
     return {
         "status": "ready",
+        **routers.METADATA,
         "model_loaded": model_loaded,
         "pipeline_loaded": pipeline_loaded,
         "service": "Enterprise Fraud Intelligence API",

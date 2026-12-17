@@ -1,3 +1,4 @@
+import os
 from fastapi.testclient import TestClient
 from src.api.main import app
 
@@ -32,7 +33,7 @@ payload = {
 # The client ContextManager startup executes on_event('startup') triggering artifact loads
 with client as cl:
     print("Sending post request to /explain...")
-    response = cl.post("/explain", json=payload)
+    response = cl.post("/explain", json=payload, headers={"X-API-Key": os.getenv("API_KEY", "")})
     print(f"Response status: {response.status_code}")
     if response.status_code == 200:
         data = response.json()

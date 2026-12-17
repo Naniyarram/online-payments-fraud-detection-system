@@ -1,0 +1,20 @@
+{
+  "containers": [{
+    "name": "api",
+    "image": "",
+    "resources": {"cpu": 0.5, "memory": "1Gi"},
+    "env": [
+      {"name": "PORT", "value": "8080"},
+      {"name": "API_KEY", "secretRef": "api-key"}
+    ],
+    "probes": [
+      {"type":"Startup","httpGet":{"path":"/ready","port":8080},"periodSeconds":5,"failureThreshold":24,"timeoutSeconds":3},
+      {"type":"Liveness","httpGet":{"path":"/health","port":8080},"periodSeconds":15,"failureThreshold":3,"timeoutSeconds":3},
+      {"type":"Readiness","httpGet":{"path":"/ready","port":8080},"periodSeconds":5,"failureThreshold":3,"timeoutSeconds":3}
+    ]
+  }],
+  "scale": {
+    "minReplicas": 0, "maxReplicas": 2,
+    "rules": [{"name":"http-scaling","http":{"metadata":{"concurrentRequests":"5"}}}]
+  }
+}

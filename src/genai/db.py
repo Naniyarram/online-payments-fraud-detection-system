@@ -1,8 +1,9 @@
-import chromadb
-from chromadb.utils import embedding_functions
-from rank_bm25 import BM25Okapi
+import os
+from typing import Any
+
 import numpy as np
-from typing import List, Dict, Any
+from rank_bm25 import BM25Okapi
+
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -74,7 +75,7 @@ class HybridRetriever:
     def __init__(self, db_path: str = "./data/chroma_db"):
         logger.info("Initializing Hybrid Vector-Sparse Retriever (Lazy Embedding Mode)...")
         self.db_path = db_path
-        self.chroma_client = chromadb.PersistentClient(path=self.db_path)
+        self.dense = os.getenv("ENABLE_DENSE", "true").lower() == "true"
         self.emb_fn = None
         self.collection = None
         
@@ -86,6 +87,9 @@ class HybridRetriever:
     def _get_collection(self):
         """Lazy loader for SentenceTransformer embedding function & ChromaDB collection."""
         if self.collection is None:
+            import chromadb
+            from chromadb.utils import embedding_functions
+            self.chroma_client = chromadb.PersistentClient(path=self.db_path)
             logger.info("Lazy loading SentenceTransformer embedding function ('all-MiniLM-L6-v2')...")
             self.emb_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
                 model_name="all-MiniLM-L6-v2"
@@ -103,23 +107,19 @@ class HybridRetriever:
                 )
         return self.collection
 
-    def retrieve(self, query: str, top_k: int = 2) -> List[Dict[str, Any]]:
+    def retrieve(self, query: str, top_k: int = 2) -> list[dict[str, Any]]:
         """
         Executes hybrid search (ChromaDB + BM25) and applies Reciprocal Rank Fusion (RRF).
         """
-        logger.info(f"Retrieving historical cases for query: '{query}'")
-        
-        # 1. Dense (ChromaDB - Lazy Loaded)
-        collection = self._get_collection()
-        dense_results = collection.query(
-            query_texts=[query],
-            n_results=len(self.corpus)
-        )
-        
         dense_ranking = []
-        if dense_results and dense_results["ids"]:
-            dense_ranking = dense_results["ids"][0]
-            
+        if self.dense:
+            try:
+                result = self._get_collection().query(query_texts=[query], n_results=len(self.corpus))
+                dense_ranking = result["ids"][0]
+            except Exception:  # noqa: BLE001 - fall back across optional provider failures
+                self.dense = False
+                logger.warning("Dense retrieval unavailable, using BM25")
+
         # 2. Sparse (BM25)
         tokenized_query = query.lower().split(" ")
         bm25_scores = self.bm25.get_scores(tokenized_query)
