@@ -1,28 +1,27 @@
 import os
+from typing import Any
+
 from groq import Groq
-from typing import Dict, Any, List
-from src.utils.logger import get_logger
+
 from src.genai.db import HybridRetriever
+from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-from dotenv import load_dotenv
-load_dotenv(override=True)
-
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-
 class FraudCopilot:
-    def __init__(self, retriever: HybridRetriever):
+    def __init__(self, retriever: HybridRetriever, threshold: float = 0.35):
         logger.info("Initializing Fraud Investigation Copilot...")
-        if not GROQ_API_KEY:
+        key = os.getenv("GROQ_API_KEY")
+        if not key:
             logger.warning("GROQ_API_KEY environment variable is not set. Copilot completions will be unavailable.")
             self.client = None
         else:
-            self.client = Groq(api_key=GROQ_API_KEY)
+            self.client = Groq(api_key=key, timeout=8.0, max_retries=0)
         self.retriever = retriever
+        self.threshold = threshold
         self.model_name = "llama-3.3-70b-versatile"
 
-    def generate_analyst_report(self, transaction_data: Dict[str, Any], shap_insights: Dict[str, Any], fraud_prob: float) -> str:
+    def generate_analyst_report(self, transaction_data: dict[str, Any], shap_insights: dict[str, Any], fraud_prob: float) -> str:
         """
         Generates a highly concise, 150-250 word forensic analyst report based strictly on
         model decisions and SHAP attributions.
@@ -50,7 +49,7 @@ DATA:
 - Customer State: {transaction_data.get('state')}
 - Distance to Merchant: {transaction_data.get('distance_km', 'N/A')} km
 - Fraud Probability: {fraud_prob * 100:.2f}%
-- Decision: {'ALERT - RISK HIGH' if fraud_prob >= 0.5 else 'APPROVE - RISK LOW'}
+- Decision: {'ALERT - RISK HIGH' if fraud_prob >= self.threshold else 'APPROVE - RISK LOW'}
 
 SHAP ATTRIBUTIONS:
 - Fraud Drivers: {top_fraud}
@@ -82,16 +81,16 @@ FORMAT:
                 model=self.model_name,
                 temperature=0.1
             )
-            return chat_completion.choices[0].message.content
-        except Exception as e:
-            logger.error(f"Error calling Groq API: {str(e)}")
-            return f"Error generating report: {str(e)}"
+            return chat_completion.choices[0].message.content or "Copilot unavailable."
+        except Exception:  # noqa: BLE001 - fall back across optional provider failures
+            logger.warning("Report generation unavailable")
+            return "Report unavailable. Review SHAP contributors manually."
 
     def chat(self, user_question: str, report_context: str) -> str:
         if not self.client:
             return "Copilot chat services are currently offline. Please set the GROQ_API_KEY environment variable."
             
-        logger.info(f"Answering analyst question: '{user_question}'")
+        logger.info("Processing chat request")
         prompt = f"""You are a Fraud Analyst Copilot. Answer the analyst's question regarding an ongoing investigation.
 Use the following report context to answer the question. If you cannot answer it using the context, state that clearly.
 
@@ -111,7 +110,7 @@ QUESTION: {user_question}
                 model=self.model_name,
                 temperature=0.2
             )
-            return chat_completion.choices[0].message.content
-        except Exception as e:
-            logger.error(f"Error calling Groq API for chat: {str(e)}")
-            return f"Error: {str(e)}"
+            return chat_completion.choices[0].message.content or "Copilot unavailable."
+        except Exception:  # noqa: BLE001 - fall back across optional provider failures
+            logger.warning("Chat unavailable")
+            return "Copilot temporarily unavailable."

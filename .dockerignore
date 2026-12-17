@@ -1,0 +1,6 @@
+**
+!requirements-api.txt
+!start.py
+!src/**/*.py
+!models/best_model.pkl
+!models/feature_pipeline.pkl

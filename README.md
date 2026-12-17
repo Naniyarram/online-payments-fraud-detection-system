@@ -1,146 +1,59 @@
-# 🛡️ Online Payments Fraud Detection System
+# Online payments fraud detection
 
-A production-ready decision-support system designed to help fraud analysts evaluate credit card transactions. The system integrates machine learning classification, local feature explainability via SHAP, and a GenAI analyst copilot to convert raw model predictions into natural-language audit trails.
-
----
-
-## 📖 Table of Contents
-1. [Project Overview](#-project-overview)
-2. [Core Architecture](#-core-architecture)
-3. [Key Engineering Highlights](#-key-engineering-highlights)
-4. [Technology Stack](#-technology-stack)
-5. [Local Setup & Run Instructions](#-local-setup--run-instructions)
-6. [MLOps & Model Tracking](#-mlops--model-tracking)
-7. [Why This Design Matters](#-why-this-design-matters)
-
----
-
-## 🔍 Project Overview
-
-In financial fraud systems, raw model probabilities (e.g. `Fraud: 94%`) are not enough for compliance and audit requirements. Analysts need to know **why** the model flagged a transaction and have clear, readable documentation for chargeback disputes. 
-
-This project solves that problem by building a decoupled **Analyst Workstation**:
-1. **Predicts Risk**: Implements a classification pipeline with multi-model comparison (XGBoost, LightGBM, CatBoost, Random Forest). The production champion XGBoost classifier achieves **0.95 PR-AUC** on held-out data, selected via cost-optimized threshold tuning.
-2. **Explains the Prediction**: Calculates local feature importances using **SHAP** to isolate top risk drivers.
-3. **Drafts Forensic Summaries**: Automatically feeds model scores and top SHAP attributes to **Llama 3 (via Groq and LangChain)** to compile a structured, plain-language audit brief.
-4. **Interactive Chat**: Exposes a chat-based assistant allowing investigators to query the transaction payload and model decisions directly.
-
----
-
-## 🏗️ Core Architecture
+Streamlit provides an analyst workstation for synthetic credit card transactions. FastAPI scores each transaction with the bundled XGBoost classifier. The API flags probabilities at or above **0.35** by default. The project previously reported **0.95 PR-AUC** on held-out data. This repository lacks the training CSVs needed to reproduce that metric.
 
 ```mermaid
-flowchart TD
-    subgraph UI ["Client Presentation Layer"]
-        Dashboard["Streamlit App (app.py)"]
-    end
-
-    subgraph Service ["Inference Backend Service"]
-        API["FastAPI App (src/api)"]
-        PredictRoute["/predict (Inference)"]
-        ExplainRoute["/explain (SHAP + LLM Report)"]
-        ChatRoute["/copilot/chat (Contextual Assistant)"]
-    end
-
-    subgraph Pipeline ["Model & Explainability Pipeline"]
-        PipelineObj["feature_pipeline.pkl"]
-        ScikitModel["best_model.pkl"]
-        SHAPEngine["SHAP TreeExplainer"]
-        LangChainPipeline["LangChain + Llama 3 (Groq)"]
-    end
-
-    Dashboard -->|JSON Payload| PredictRoute
-    Dashboard -->|JSON Payload| ExplainRoute
-    Dashboard -->|User Prompt + Context| ChatRoute
-
-    PredictRoute --> PipelineObj
-    PipelineObj --> ScikitModel
-    ScikitModel -->|Fraud Probability| Dashboard
-
-    ExplainRoute --> SHAPEngine
-    SHAPEngine -->|Local Attributions| LangChainPipeline
-    LangChainPipeline -->|Forensic Audit Report| Dashboard
-
-    style UI fill:#1e3a8a,stroke:#3b82f6,stroke-width:2px,color:#fff
-    style Service fill:#111827,stroke:#6b7280,stroke-width:2px,color:#fff
-    style Pipeline fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#fff
+flowchart LR
+    UI[Streamlit server] -->|HTTPS and X-API-Key| ACA[Azure Container Apps ingress]
+    ACA --> API[FastAPI validation]
+    API --> P[38-feature pipeline] --> M[XGBoost]
+    M --> D[Probability and decision]
+    M --> S[Optional SHAP]
+    S --> G[Optional Groq report]
+    R[BM25 and optional dense search] --> G
+    GH[GitHub Actions] -->|OIDC and tested image| ACR[Private registry]
+    ACR -->|Image digest| ACA
 ```
 
----
+## Run locally
 
-## ⚙️ Key Engineering Highlights
+Use Python 3.11, Linux amd64 and Docker with BuildKit. Run from the checkout root. Keep the dashboard private and use synthetic data. The sample key below lives only in the current shell.
 
-### 1. Decoupled Service Design
-The system decouples the inference computation layer from the visualization client. The **FastAPI backend** handles all CPU-bound operations (feature transformations, inference, and SHAP calculations) and returns structured JSON payloads consumed by the **Streamlit dashboard**.
-
-### 2. Defensible Explainability Pipeline
-Rather than relying on generic black-box outputs, the system computes exact local Shapley values per transaction:
-- Gathers local feature contributions using a SHAP explainer.
-- Filters and sorts the top features based on positive (risk drivers) and negative (safety indicators) values.
-- Feeds these filtered, human-friendly variables directly into a LangChain prompt template to guarantee factual, grounded compliance reports.
-
-### 3. Failsafe LLM Context Handling
-To prevent LLM hallucinations, the Copilot's chat engine uses a strictly bounded context:
-- Answers analyst queries exclusively using the structured forensic report.
-- Gracefully handles missing API keys by logging system warnings and returning clean offline fallbacks instead of throwing unhandled exceptions.
-
----
-
-## 🛠️ Technology Stack
-
-- **Inference & App Core**: Python (OOP), Scikit-Learn, Pandas, NumPy
-- **Explainable AI**: SHAP (Shapley Additive exPlanations)
-- **Generative AI & LLMs**: LangChain, Llama 3 (via Groq API)
-- **Backend & Serving**: FastAPI, Uvicorn, Pydantic
-- **UI / Frontend**: Streamlit (Native chat widgets & metrics)
-- **MLOps & Infrastructure**: MLflow (Experiment tracking), Docker
-
----
-
-## 🚀 Local Setup & Run Instructions
-
-### 1. Set Up Environment
 ```bash
-# Clone the repository
-git clone https://github.com/Naniyarram/online-payments-fraud-detection-system.git
-cd online-payments-fraud-detection-system
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m pip check
+python -m pytest tests/
+docker build -t fraud:local .
+bash scripts/smoke.sh
+export API_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export API_URL=http://127.0.0.1:8000
+docker run --rm -d --name fraud-api -p 127.0.0.1:8000:8080 -e API_KEY fraud:local
+streamlit run app.py --server.address 127.0.0.1 --server.port 8502
 ```
 
-### 2. Configure Credentials
-Copy `.env.example` to `.env` and insert your Groq API key:
-```bash
-GROQ_API_KEY=gsk_your_key_here
-```
+Choose **Live Transaction Audit** and submit the sample. Stop Streamlit with Ctrl+C and run `docker stop fraud-api`. Compose users can substitute `docker compose up -d --build` and `docker compose down`. On networks with a private CA, add `--secret id=ca,src=/etc/ssl/certs/ca-certificates.crt` to the Docker build using the trusted host bundle. It is mounted only for pip.
 
-### 3. Start Backend API Server
-Launch the FastAPI service:
-```bash
-python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000
-```
+For native development, run `PORT=8000 python start.py` with the same key in a separate shell. This binds all interfaces. Alternatively use `python -m uvicorn src.api.main:app --host 127.0.0.1 --port 8000 --no-access-log` for loopback development. The latter allows keyless development when no key is configured. Never expose that mode.
 
-### 4. Launch Streamlit Console
-In a separate terminal tab, start the analyst UI:
-```bash
-streamlit run app.py --server.port 8502
-```
-Navigate to **`http://localhost:8502`** in your browser.
+## API contract
 
----
+Public GET probes are `/health` for liveness and `/ready` for loaded artifacts, hashes, feature count and threshold. Missing or incompatible artifacts return 503 on readiness and scoring. Supply JSON and the server-side `X-API-Key` header for POST requests.
 
-## 🧪 MLOps & Model Tracking
+| Route | Input | Result |
+|---|---|---|
+| /predict | [Sample transaction](tests/transaction.json) | ID, probability, decision and threshold |
+| /explain | Same transaction | Probability, local SHAP drivers and optional report |
+| /copilot/evidence | query and optional top_k from 1 to 10 | Ranked sample cases |
+| /copilot/chat | question and report_context | Answer or offline message |
 
-All model training logs, experiment parameters (learning rates, trees, validation splits), and evaluation outputs are captured within **MLflow**. The candidate models are tracked inside local MLflow registries, enabling simple auditability of performance parameters across training cycles.
+SHAP contributions and their sum with the base value are in model margin units. The probability comes from predict_proba. Treat generated text as unverified. A single-row request has no live rolling transaction history.
 
----
+## Dependencies and training
 
-## 🧠 Why This Design Matters
+Use `requirements-api.txt` for the CPU inference environment, `requirements-ui.txt` for a separate Streamlit host and `requirements-test.txt` for both plus tests. Regenerate the API lock from `requirements-api.in` with uv on Python 3.11 and repeat the smoke test after dependency changes.
 
-- **Zero Training-Serving Skew**: Features (like amount scaling and balance deltas) are packaged inside unified object-oriented pipelines, ensuring training data transformations are mathematically identical to production inference inputs.
-- **Explainability Over Hype**: Rather than using complex neural network structures that are slow and difficult to verify, the system uses an optimized tree classifier paired with local SHAP attributions, maintaining fast inference cycles suitable for real-time payment architectures.
+Install `requirements.txt` in a separate environment for optional training, local MLflow tracking and ChromaDB with sentence transformers. Keep that environment separate because xgboost and xgboost-cpu provide the same module. Dense retrieval requires ENABLE_DENSE=true, writable local storage and access to all-MiniLM-L6-v2. The container uses BM25 only. Running `run.py` requires fraudTrain.csv and fraudTest.csv and overwrites both model files. Back up artifacts before intentional retraining.
+
+See [deployment and verification](deploy/README.md) for configuration, evidence and limitations.

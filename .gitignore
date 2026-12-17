@@ -76,3 +76,4 @@ Interview Ready Preparation/
 *.swp
 *.swo
 .DS_Store
+.streamlit/secrets.toml

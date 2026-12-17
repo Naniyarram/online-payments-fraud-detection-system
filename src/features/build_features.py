@@ -65,7 +65,7 @@ class FeaturePipeline:
 
         # 3. Temporal Features
         df['hour'] = df['trans_date_trans_time'].dt.hour
-        df['day_of_week'] = df['trans_date_trans_time'].dt.dayofweek
+        df['day_of_week'] = df['trans_date_trans_time'].dt.day_of_week
         df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
         df['month'] = df['trans_date_trans_time'].dt.month
         
