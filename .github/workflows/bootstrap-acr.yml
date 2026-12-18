@@ -1,0 +1,56 @@
+name: Publish initial Fraud API image to ACR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 25
+    env:
+      # The workflow itself was added after the verified application commit.
+      SOURCE_SHA: b8d732f93c80578903cf3a6f4e6c4d17dd50c9a9
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      REGISTRY: acrfraudb8d732f.azurecr.io
+
+    steps:
+      - name: Check out the verified application commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Build the FastAPI image
+        run: |
+          if [[ "${ACR_NAME}.azurecr.io" != "$REGISTRY" ]]; then
+            echo "::error::ACR_NAME must identify the production fraud registry."
+            exit 1
+          fi
+          docker build --file Dockerfile --tag "$REGISTRY/fraud-api:$SOURCE_SHA" .
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push the image to ACR
+        run: |
+          az acr login --name "$ACR_NAME"
+          docker push "$REGISTRY/fraud-api:$SOURCE_SHA"
+
+      - name: Verify the published tag in ACR
+        run: |
+          digest=$(az acr repository show --name "$ACR_NAME" \
+            --image "fraud-api:$SOURCE_SHA" --query digest --output tsv)
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::ACR returned no valid digest for fraud-api:$SOURCE_SHA."
+            exit 1
+          fi
+          echo "Verified $REGISTRY/fraud-api:$SOURCE_SHA at $digest"
