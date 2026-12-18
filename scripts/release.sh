@@ -22,9 +22,10 @@ jq -e --arg server "$server" '
   any($p.template.containers[0].env[]; .name == "GROQ_API_KEY" and .secretRef == "groq-api-key") and
   ($c.activeRevisionsMode == "Single") and
   ($c.ingress.external and $c.ingress.allowInsecure != true and $c.ingress.targetPort == 8080) and
-  any($c.registries[]; .server == $server and
-    (.identity | ascii_downcase) as $id |
-    ($id | endswith("/id-fraud-acrpull")) and ($identities | index($id) != null)) and
+  any($c.registries[];
+    ((.identity // "") | ascii_downcase) as $id |
+    .server == $server and ($id | endswith("/id-fraud-acrpull")) and
+    ($identities | index($id) != null)) and
   any($c.secrets[]; .name == "api-key") and any($c.secrets[]; .name == "groq-api-key")
 ' <<<"$current" >/dev/null || fail "Check the api container, Single mode, HTTPS ingress, pull identity and both app secrets."
 host=$(jq -er '.properties.configuration.ingress.fqdn' <<<"$current")
